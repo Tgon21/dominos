@@ -55,7 +55,19 @@
     text-shadow: 0 2px 0 rgba(0,0,0,.5);
   }
   header h1 span { color: var(--ink); font-weight: 400; }
-  .scores { display: flex; gap: 18px; font-size: clamp(.8rem, 2.5vw, 1rem); }
+  .scores { display: flex; gap: 18px; align-items: center; font-size: clamp(.8rem, 2.5vw, 1rem); }
+  #restart-btn {
+    font-family: inherit;
+    font-weight: 600;
+    font-size: .8rem;
+    background: transparent;
+    color: var(--ink);
+    border: 1.5px solid rgba(242,237,224,.4);
+    border-radius: 999px;
+    padding: 6px 14px;
+    cursor: pointer;
+  }
+  #restart-btn:hover { border-color: var(--gold); color: var(--gold); }
   .score { text-align: center; line-height: 1.15; }
   .score .label { opacity: .75; font-size: .78em; text-transform: uppercase; letter-spacing: .08em; }
   .score .pts { font-weight: 800; font-size: 1.35em; color: var(--gold); }
@@ -85,18 +97,24 @@
     flex: 1 1 auto;
     display: flex;
     align-items: center;
-    overflow-x: auto;
-    overflow-y: hidden;
+    overflow-x: hidden;
+    overflow-y: auto;
     padding: 10px 24px;
     scrollbar-width: thin;
     scrollbar-color: var(--wood) transparent;
   }
   #board {
     display: flex;
-    align-items: center;
-    gap: 3px;
+    flex-direction: column;
+    gap: 5px;
     margin: auto; /* centers when content fits */
   }
+  .brow {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .brow.rev { flex-direction: row-reverse; } /* return rows run right-to-left */
   #board .hint {
     opacity: .55;
     font-size: .95rem;
@@ -240,10 +258,11 @@
     outline-color: var(--coral);
   }
 
-  /* board entrance */
-  #board .tile { animation: drop .25s ease-out; }
+  /* only the newly played tile drops in */
+  #board .tile.drop { animation: drop .5s cubic-bezier(.18, .9, .32, 1.12); }
   @keyframes drop {
-    from { transform: translateY(-14px) scale(1.08); opacity: 0; }
+    from { transform: translateY(-26px) scale(1.07); opacity: 0; }
+    55%  { opacity: 1; }
     to   { transform: none; opacity: 1; }
   }
 
@@ -299,6 +318,7 @@
   <div class="scores">
     <div class="score"><div class="label">You</div><div class="pts" id="score-you">0</div></div>
     <div class="score"><div class="label">El Viejo</div><div class="pts" id="score-ai">0</div></div>
+    <button id="restart-btn" title="Start over from 0–0">Restart</button>
   </div>
 </header>
 
@@ -339,6 +359,9 @@ const statusEl = el('status'), boardEl = el('board'), handEl = el('hand-row'),
 
 let hand, aiHand, board, boneyard, turn, passes, selected,
     scores = { you: 0, ai: 0 }, roundStarter = null, gameOver = false, busy = false;
+let tileSeq = 0;
+const renderedIds = new Set(); // board tiles already shown — only new ones animate
+const SAVE_KEY = 'domino-save-v1';
 
 /* ---------- helpers ---------- */
 function shuffle(arr) {
@@ -397,16 +420,41 @@ function render() {
     aiRowEl.appendChild(b);
   }
 
-  // board
+  // board — the chain snakes: rows alternate direction like on a real table
   boardEl.innerHTML = '';
   if (!board.length) {
     boardEl.innerHTML = '<div class="hint">The table is empty — play any tile</div>';
   } else {
-    if (selected !== null && fitsBoth(hand[selected])) boardEl.appendChild(endButton('L'));
-    for (const t of board) {
-      boardEl.appendChild(tileNode([t.a, t.b], t.a === t.b ? 'v' : 'h'));
+    const u = Math.max(34, Math.min(46, window.innerWidth * 0.08)); // matches --w clamp
+    const gap = 3;
+    const wrapW = Math.max(el('board-wrap').clientWidth - 48, u * 2 + 10);
+    const items = board.map(t => ({ t, w: t.a === t.b ? u : u * 2 }));
+    const showBtns = selected !== null && fitsBoth(hand[selected]);
+    if (showBtns) {
+      items.unshift({ btn: 'L', w: 110 });
+      items.push({ btn: 'R', w: 110 });
     }
-    if (selected !== null && fitsBoth(hand[selected])) boardEl.appendChild(endButton('R'));
+    const rows = [[]];
+    let x = 0;
+    for (const it of items) {
+      const w = it.w + (rows[rows.length - 1].length ? gap : 0);
+      if (x + w > wrapW && rows[rows.length - 1].length) { rows.push([it]); x = it.w; }
+      else { rows[rows.length - 1].push(it); x += w; }
+    }
+    rows.forEach((row, ri) => {
+      const r = document.createElement('div');
+      r.className = 'brow' + (ri % 2 ? ' rev' : '');
+      r.style.minHeight = (u * 2) + 'px';
+      for (const it of row) {
+        if (it.btn) { r.appendChild(endButton(it.btn)); continue; }
+        const t = it.t;
+        const mirrored = ri % 2 && t.a !== t.b; // return rows read right-to-left
+        const n = tileNode(mirrored ? [t.b, t.a] : [t.a, t.b], t.a === t.b ? 'v' : 'h');
+        if (!renderedIds.has(t.id)) { n.classList.add('drop'); renderedIds.add(t.id); }
+        r.appendChild(n);
+      }
+      boardEl.appendChild(r);
+    });
   }
 
   // your hand
@@ -433,6 +481,37 @@ function render() {
   passBtn.hidden = !(stuck && boneyard.length === 0);
   drawBtn.classList.toggle('attention', !drawBtn.hidden);
   passBtn.classList.toggle('attention', !passBtn.hidden);
+  saveState();
+}
+
+/* ---------- save / restore ---------- */
+function saveState() {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify(
+      { hand, aiHand, board, boneyard, turn, passes, scores, roundStarter, gameOver }
+    ));
+  } catch (e) { /* private mode etc. — play without saving */ }
+}
+
+function loadState() {
+  let s;
+  try { s = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) { return false; }
+  if (!s || !Array.isArray(s.hand) || !Array.isArray(s.board) || s.gameOver) return false;
+  hand = s.hand; aiHand = s.aiHand; board = s.board; boneyard = s.boneyard;
+  turn = s.turn; passes = s.passes || 0;
+  scores = s.scores || { you: 0, ai: 0 };
+  roundStarter = s.roundStarter ?? null;
+  selected = null; busy = false; gameOver = false;
+  el('score-you').textContent = scores.you;
+  el('score-ai').textContent = scores.ai;
+  board.forEach(t => { t.id = t.id || ++tileSeq; renderedIds.add(t.id); });
+  tileSeq = Math.max(tileSeq, ...board.map(t => t.id), 0);
+  if (!hand.length || !aiHand.length || passes >= 2) { newRound(); return true; } // saved mid round-end
+  if (!board.length) { openingLead(); return true; }
+  render();
+  if (turn === 'ai') { say('Welcome back — El Viejo thinks…'); aiTurn(); }
+  else say('Welcome back — your turn');
+  return true;
 }
 
 function fitsBoth(tile) {
@@ -462,6 +541,7 @@ function newRound() {
   board = [];
   passes = 0;
   selected = null;
+  renderedIds.clear();
   overlay.classList.add('hidden');
 
   if (roundStarter === null) { openingLead(); return; }
@@ -517,12 +597,13 @@ function onTileClick(i) {
 function placeTile(who, idx, end) {
   const h = who === 'you' ? hand : aiHand;
   const [x, y] = h.splice(idx, 1)[0];
+  const nt = (a, b) => ({ a, b, id: ++tileSeq });
   if (!board.length) {
-    board.push({ a: x, b: y });
+    board.push(nt(x, y));
   } else if (end === 'L') {
-    board.unshift(y === leftEnd() ? { a: x, b: y } : { a: y, b: x });
+    board.unshift(y === leftEnd() ? nt(x, y) : nt(y, x));
   } else {
-    board.push(x === rightEnd() ? { a: x, b: y } : { a: y, b: x });
+    board.push(x === rightEnd() ? nt(x, y) : nt(y, x));
   }
   passes = 0;
   selected = null;
@@ -612,6 +693,7 @@ function endRound(winner, how) {
   if (winner) { scores[winner] += pts; roundStarter = winner; }
   el('score-you').textContent = scores.you;
   el('score-ai').textContent = scores.ai;
+  saveState();
 
   gameOver = scores.you >= TARGET || scores.ai >= TARGET;
   el('ov-title').textContent = gameOver
@@ -636,7 +718,18 @@ el('ov-btn').addEventListener('click', () => {
   newRound();
 });
 
-newRound();
+el('restart-btn').addEventListener('click', () => {
+  if (!confirm('Restart the game? Scores go back to 0.')) return;
+  scores = { you: 0, ai: 0 };
+  gameOver = false;
+  roundStarter = null;
+  el('score-you').textContent = 0;
+  el('score-ai').textContent = 0;
+  newRound();
+});
+
+window.addEventListener('resize', () => { if (hand) render(); });
+if (!loadState()) newRound();
 </script>
 </body>
 </html>
