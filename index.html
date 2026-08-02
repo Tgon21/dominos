@@ -104,17 +104,16 @@
     scrollbar-color: var(--wood) transparent;
   }
   #board {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    margin: auto; /* centers when content fits */
+    position: relative; /* tiles are laid out absolutely along the snaking path */
+    margin: auto;
+    flex: 0 0 auto;
   }
-  .brow {
-    display: flex;
-    align-items: center;
-    gap: 3px;
+  #board .tile { position: absolute; }
+  #board .tile.endlit {
+    outline: 3px solid var(--coral);
+    outline-offset: 2px;
+    z-index: 1;
   }
-  .brow.rev { flex-direction: row-reverse; } /* return rows run right-to-left */
   #board .hint {
     opacity: .55;
     font-size: .95rem;
@@ -130,10 +129,9 @@
     color: var(--gold);
     font-family: inherit;
     font-weight: 800;
-    font-size: 1rem;
+    font-size: .85rem;
     border-radius: 10px;
-    padding: 14px 12px;
-    margin: 0 8px;
+    padding: 8px 14px;
     cursor: pointer;
     animation: pulse 1.1s ease-in-out infinite;
   }
@@ -329,6 +327,8 @@
 
 <div id="controls">
   <span id="boneyard-count"></span>
+  <button id="left-end-btn" class="end-btn" hidden></button>
+  <button id="right-end-btn" class="end-btn" hidden></button>
   <button id="draw-btn" hidden>Draw a tile</button>
   <button id="pass-btn" hidden>Pass</button>
 </div>
@@ -420,41 +420,65 @@ function render() {
     aiRowEl.appendChild(b);
   }
 
-  // board — the chain snakes: rows alternate direction like on a real table
+  // board — the chain is laid along a snaking path on a half-tile grid:
+  // it runs across, turns the corner with a tile at a right angle, and
+  // comes back the other way, connected the whole way like on a real table.
   boardEl.innerHTML = '';
+  const choosing = turn === 'you' && !busy && selected !== null &&
+                   hand[selected] && fitsBoth(hand[selected]);
   if (!board.length) {
     boardEl.innerHTML = '<div class="hint">The table is empty — play any tile</div>';
+    boardEl.style.width = boardEl.style.height = '';
   } else {
     const u = Math.max(34, Math.min(46, window.innerWidth * 0.08)); // matches --w clamp
-    const gap = 3;
-    const wrapW = Math.max(el('board-wrap').clientWidth - 48, u * 2 + 10);
-    const items = board.map(t => ({ t, w: t.a === t.b ? u : u * 2 }));
-    const showBtns = selected !== null && fitsBoth(hand[selected]);
-    if (showBtns) {
-      items.unshift({ btn: 'L', w: 110 });
-      items.push({ btn: 'R', w: 110 });
-    }
-    const rows = [[]];
-    let x = 0;
-    for (const it of items) {
-      const w = it.w + (rows[rows.length - 1].length ? gap : 0);
-      if (x + w > wrapW && rows[rows.length - 1].length) { rows.push([it]); x = it.w; }
-      else { rows[rows.length - 1].push(it); x += w; }
-    }
-    rows.forEach((row, ri) => {
-      const r = document.createElement('div');
-      r.className = 'brow' + (ri % 2 ? ' rev' : '');
-      r.style.minHeight = (u * 2) + 'px';
-      for (const it of row) {
-        if (it.btn) { r.appendChild(endButton(it.btn)); continue; }
-        const t = it.t;
-        const mirrored = ri % 2 && t.a !== t.b; // return rows read right-to-left
-        const n = tileNode(mirrored ? [t.b, t.a] : [t.a, t.b], t.a === t.b ? 'v' : 'h');
-        if (!renderedIds.has(t.id)) { n.classList.add('drop'); renderedIds.add(t.id); }
-        r.appendChild(n);
+    const wrapW = Math.max(el('board-wrap').clientWidth - 48, u * 4);
+    const N = Math.floor(wrapW / u); // grid columns (half-tile cells)
+    const pos = [];
+    let dir = 1, col = 0, row = 0, justTurned = false;
+    for (const t of board) {
+      const isD = t.a === t.b;
+      const free = dir === 1 ? N - col : col + 1; // cells ahead in current direction
+      if (isD && !justTurned && free >= 2) {
+        // double: crosswise to the line
+        pos.push({ t, x: col * u, y: (row - 0.5) * u, w: u, h: 2 * u, halves: [t.a, t.b], orient: 'v' });
+        col += dir;
+      } else if (free >= 3) {
+        // flat along the line
+        const xLeft = (dir === 1 ? col : col - 1) * u;
+        pos.push({ t, x: xLeft, y: row * u, w: 2 * u, h: u,
+                   halves: dir === 1 ? [t.a, t.b] : [t.b, t.a], orient: 'h' });
+        col += dir * 2;
+        justTurned = false;
+      } else {
+        // corner: this tile turns downward at a right angle
+        pos.push({ t, x: col * u, y: row * u, w: u, h: 2 * u, halves: [t.a, t.b], orient: 'v' });
+        row += 2;
+        dir = -dir;
+        justTurned = true;
       }
-      boardEl.appendChild(r);
+    }
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of pos) {
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x + p.w);
+      minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y + p.h);
+    }
+    boardEl.style.width = (maxX - minX) + 'px';
+    boardEl.style.height = (maxY - minY) + 'px';
+    pos.forEach((p, i) => {
+      const n = tileNode(p.halves, p.orient);
+      n.style.left = (p.x - minX) + 'px';
+      n.style.top = (p.y - minY) + 'px';
+      if (choosing && (i === 0 || i === pos.length - 1)) n.classList.add('endlit');
+      if (!renderedIds.has(p.t.id)) { n.classList.add('drop'); renderedIds.add(p.t.id); }
+      boardEl.appendChild(n);
     });
+  }
+
+  // end-choice buttons (tile fits both ends)
+  el('left-end-btn').hidden = el('right-end-btn').hidden = !choosing;
+  if (choosing) {
+    el('left-end-btn').textContent = `⟵ play on the ${leftEnd()} end`;
+    el('right-end-btn').textContent = `play on the ${rightEnd()} end ⟶`;
   }
 
   // your hand
@@ -519,13 +543,12 @@ function fitsBoth(tile) {
   return f.length === 2 && leftEnd() !== rightEnd();
 }
 
-function endButton(end) {
-  const b = document.createElement('button');
-  b.className = 'end-btn';
-  b.textContent = end === 'L' ? '⟵ here' : 'here ⟶';
-  b.addEventListener('click', () => { placeTile('you', selected, end); });
-  return b;
-}
+el('left-end-btn').addEventListener('click', () => {
+  if (selected !== null) placeTile('you', selected, 'L');
+});
+el('right-end-btn').addEventListener('click', () => {
+  if (selected !== null) placeTile('you', selected, 'R');
+});
 
 function say(msg, alert = false) {
   statusEl.textContent = msg;
