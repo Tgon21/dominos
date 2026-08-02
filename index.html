@@ -338,7 +338,7 @@ const statusEl = el('status'), boardEl = el('board'), handEl = el('hand-row'),
       boneyardEl = el('boneyard-count'), overlay = el('overlay');
 
 let hand, aiHand, board, boneyard, turn, passes, selected,
-    scores = { you: 0, ai: 0 }, roundStarter = 'you', gameOver = false, busy = false;
+    scores = { you: 0, ai: 0 }, roundStarter = null, gameOver = false, busy = false;
 
 /* ---------- helpers ---------- */
 function shuffle(arr) {
@@ -462,12 +462,43 @@ function newRound() {
   board = [];
   passes = 0;
   selected = null;
+  overlay.classList.add('hidden');
+
+  if (roundStarter === null) { openingLead(); return; }
+
   busy = false;
   turn = roundStarter;
-  overlay.classList.add('hidden');
   render();
   if (turn === 'you') say('Your turn — play a tile');
   else { say('El Viejo starts…'); aiTurn(); }
+}
+
+/* First round: the highest double leads (heaviest tile if nobody holds a double) */
+function openingLead() {
+  const best = h => {
+    const r = { di: -1, dv: -1, pi: 0, pv: -1 };
+    h.forEach((t, i) => {
+      if (t[0] === t[1] && t[0] > r.dv) { r.dv = t[0]; r.di = i; }
+      if (t[0] + t[1] > r.pv) { r.pv = t[0] + t[1]; r.pi = i; }
+    });
+    return r;
+  };
+  const y = best(hand), a = best(aiHand);
+  let who, idx;
+  if (y.dv >= 0 || a.dv >= 0) {
+    who = y.dv > a.dv ? 'you' : 'ai';
+    idx = who === 'you' ? y.di : a.di;
+  } else {
+    who = y.pv >= a.pv ? 'you' : 'ai';
+    idx = who === 'you' ? y.pi : a.pi;
+  }
+  const tile = (who === 'you' ? hand : aiHand)[idx];
+  const kind = tile[0] === tile[1] ? 'highest double' : 'heaviest tile';
+  turn = who;
+  busy = true;
+  render();
+  say(`${who === 'you' ? 'You hold' : 'El Viejo holds'} the ${kind} — the ${tile[0]}-${tile[1]} opens`);
+  setTimeout(() => { busy = false; placeTile(who, idx, 'R'); }, 1200);
 }
 
 function onTileClick(i) {
@@ -598,7 +629,7 @@ el('ov-btn').addEventListener('click', () => {
   if (gameOver) {
     scores = { you: 0, ai: 0 };
     gameOver = false;
-    roundStarter = 'you';
+    roundStarter = null;
     el('score-you').textContent = 0;
     el('score-ai').textContent = 0;
   }
